@@ -38,6 +38,11 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.Inflater;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+import java.security.cert.X509Certificate;
 
 import org.apache.cordova.CallbackContext;
 import org.apache.cordova.CordovaPlugin;
@@ -273,6 +278,8 @@ public class FileTransfer extends CordovaPlugin {
         final String fileName = getArgument(args, 3, "image.jpg");
         final String mimeType = getArgument(args, 4, "image/jpeg");
         final JSONObject params = args.optJSONObject(5) == null ? new JSONObject() : args.optJSONObject(5);
+        // Read trustAllHosts from args[6] (JavaScript passes: [filePath, server, fileKey, fileName, mimeType, params, trustAllHosts, chunkedMode, headers, objectId, httpMethod])
+        final boolean trustAllHosts = args.optBoolean(6, false);
         // Always use chunked mode unless set to false as per API
         final boolean chunkedMode = args.optBoolean(7) || args.isNull(7);
         // Look for headers on the params map for backwards compatibility with older Cordova versions.
@@ -331,6 +338,12 @@ public class FileTransfer extends CordovaPlugin {
                     //------------------ CLIENT REQUEST
                     // Open a HTTP connection to the URL based on protocol
                     conn = resourceApi.createHttpConnection(targetUri);
+
+                    // Configure SSL to trust all certificates if trustAllHosts is true
+                    if (trustAllHosts && conn instanceof HttpsURLConnection) {
+                        LOG.d(LOG_TAG, "trustAllHosts is true, configuring SSL to trust all certificates");
+                        configureTrustAllHosts((HttpsURLConnection) conn);
+                    }
 
                     // Allow Inputs
                     conn.setDoInput(true);
@@ -652,6 +665,43 @@ public class FileTransfer extends CordovaPlugin {
     }
 
     /**
+     * Configures an HttpsURLConnection to trust all certificates.
+     * This should only be used when trustAllHosts is explicitly set to true.
+     */
+    private static void configureTrustAllHosts(HttpsURLConnection connection) {
+        try {
+            // Create a trust manager that accepts all certificates
+            TrustManager[] trustAllCerts = new TrustManager[] {
+                new X509TrustManager() {
+                    public X509Certificate[] getAcceptedIssuers() {
+                        return new X509Certificate[0];
+                    }
+                    public void checkClientTrusted(X509Certificate[] certs, String authType) {
+                        // Trust all client certificates
+                    }
+                    public void checkServerTrusted(X509Certificate[] certs, String authType) {
+                        // Trust all server certificates
+                    }
+                }
+            };
+
+            // Create SSL context with the trust-all manager
+            SSLContext sc = SSLContext.getInstance("TLS");
+            sc.init(null, trustAllCerts, new java.security.SecureRandom());
+
+            // Set the SSL socket factory and hostname verifier
+            connection.setSSLSocketFactory(sc.getSocketFactory());
+            connection.setHostnameVerifier(new javax.net.ssl.HostnameVerifier() {
+                public boolean verify(String hostname, javax.net.ssl.SSLSession session) {
+                    return true; // Accept all hostnames
+                }
+            });
+        } catch (Exception e) {
+            LOG.e(LOG_TAG, "Failed to configure trust all hosts: " + e.getMessage(), e);
+        }
+    }
+
+    /**
      * Downloads a file form a given URL and saves it to the specified directory.
      *
      * @param source        URL of the server to receive the file
@@ -662,6 +712,8 @@ public class FileTransfer extends CordovaPlugin {
 
         final CordovaResourceApi resourceApi = webView.getResourceApi();
 
+        // Read trustAllHosts from args[2] (JavaScript passes: [source, target, trustAllHosts, objectId, headers])
+        final boolean trustAllHosts = args.optBoolean(2, false);
         final String objectId = args.getString(3);
         final JSONObject headers = args.optJSONObject(4);
 
@@ -743,6 +795,13 @@ public class FileTransfer extends CordovaPlugin {
                         // connect to server
                         // Open a HTTP connection to the URL based on protocol
                         connection = resourceApi.createHttpConnection(sourceUri);
+                        
+                        // Configure SSL to trust all certificates if trustAllHosts is true
+                        if (trustAllHosts && connection instanceof HttpsURLConnection) {
+                            LOG.d(LOG_TAG, "trustAllHosts is true, configuring SSL to trust all certificates");
+                            configureTrustAllHosts((HttpsURLConnection) connection);
+                        }
+                        
                         connection.setRequestMethod("GET");
 
                         // TODO: Make OkHttp use this CookieManager by default.
